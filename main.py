@@ -9,7 +9,6 @@ from piper import PiperVoice
 from mcrcon import MCRcon # pip install mcrcon
 from language_catalog import LANGUAGE_CATALOG
 
-
 # ========= 1. SETUP =========
 load_dotenv()
 
