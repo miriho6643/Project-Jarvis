@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jarvis Central Server</title>
+  <style>
+    :root { color-scheme: dark; --bg:#101318; --panel:#181d24; --line:#303744; --text:#edf2f7; --muted:#9ca8b8; --green:#62c490; --amber:#e2b25c; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:Segoe UI, sans-serif; }
+    header { height:64px; border-bottom:1px solid var(--line); display:flex; align-items:center; padding:0 24px; justify-content:space-between; }
+    h1 { font-size:18px; margin:0; }
+    main { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:16px; padding:20px 24px; }
+    section { background:var(--panel); border:1px solid var(--line); border-radius:8px; min-height:180px; }
+    h2 { margin:0; padding:14px 16px; border-bottom:1px solid var(--line); font-size:14px; }
+    .body { padding:12px 16px; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { text-align:left; padding:8px 4px; border-bottom:1px solid var(--line); font-size:13px; }
+    .status { color:var(--green); }
+    .wide { grid-column:span 2; }
+    pre { margin:0; max-height:260px; overflow:auto; white-space:pre-wrap; font-size:12px; color:var(--muted); }
+    input,button { background:#11151b; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px 10px; }
+    button { cursor:pointer; }
+    .controls { display:flex; gap:8px; padding:12px 16px; }
+    @media(max-width:900px){ main{grid-template-columns:1fr}.wide{grid-column:span 1} }
+  </style>
+</head>
+<body>
+<header><h1>Jarvis Central Server</h1><span id="overall" class="status">Connecting</span></header>
+<main>
+  <section><h2>Server</h2><div class="body"><div id="serverStatus">Loading...</div></div></section>
+  <section><h2>Stations</h2><div class="body"><table><thead><tr><th>ID</th><th>Room</th><th>State</th></tr></thead><tbody id="stations"></tbody></table></div></section>
+  <section><h2>Sessions</h2><div class="body"><table><thead><tr><th>Session</th><th>Station</th><th>Language</th></tr></thead><tbody id="sessions"></tbody></table></div></section>
+  <section class="wide"><h2>Memory</h2><div class="body"><pre id="memory">Loading...</pre></div></section>
+  <section><h2>Skills</h2><div class="body"><pre id="skills">Loading...</pre></div></section>
+  <section class="wide"><h2>Audit log</h2><div class="body"><pre id="logs">Loading...</pre></div></section>
+  <section class="wide"><h2>Tasks</h2><div class="body"><pre id="tasks">Loading...</pre></div></section>
+  <section>
+    <h2>Dashboard access</h2>
+    <div class="controls"><input id="token" type="password" placeholder="Dashboard token"><button onclick="loadAll()">Connect</button></div>
+  </section>
+</main>
+<script>
+let tokenKey='jarvis_dashboard_token';
+const tokenInput=document.getElementById('token');
+tokenInput.value=sessionStorage.getItem(tokenKey)||'';
+async function get(path){const token=tokenInput.value.trim();sessionStorage.setItem(tokenKey,token);const response=await fetch(path+(path.includes('?')?'&':'?')+'token='+encodeURIComponent(token));if(!response.ok)throw new Error(await response.text());return response.json();}
+async function loadAll(){try{const [status,stations,sessions,memory,skills,logs,tasks]=await Promise.all([get('/api/status'),get('/api/stations'),get('/api/sessions'),get('/api/memory?limit=20'),get('/api/skills'),get('/api/logs?limit=100'),get('/api/tasks')]);document.getElementById('overall').textContent='Connected';document.getElementById('serverStatus').textContent=JSON.stringify(status,null,2);document.getElementById('stations').innerHTML=(stations.stations||[]).map(s=>`<tr><td>${s.station_id}</td><td>${s.room||''}</td><td>${s.connected?'Online':'Offline'}</td></tr>`).join('');document.getElementById('sessions').innerHTML=(sessions.sessions||[]).map(s=>`<tr><td>${s.session_id.slice(0,8)}</td><td>${s.station_id}</td><td>${s.language||'-'}</td></tr>`).join('');document.getElementById('memory').textContent=JSON.stringify(memory.messages,null,2);document.getElementById('skills').textContent=JSON.stringify(skills.skills,null,2);document.getElementById('logs').textContent=JSON.stringify(logs.entries,null,2);document.getElementById('tasks').textContent=JSON.stringify(tasks.tasks,null,2);}catch(error){document.getElementById('overall').textContent='Disconnected';console.error(error)}}
+setInterval(loadAll,5000);loadAll();
+</script>
+</body>
+</html>
