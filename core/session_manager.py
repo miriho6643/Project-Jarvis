@@ -7,6 +7,7 @@ class SessionManager:
         self.sessions = {}
 
     def start(self, station_id, language=None):
+        self.end_for_station(station_id)
         session_id = str(uuid.uuid4())
         session = {
             "session_id": session_id,
@@ -44,6 +45,13 @@ class SessionManager:
             session["status"] = "ended"
             session["ended_at"] = time.time()
         return session
+
+    def end_for_station(self, station_id):
+        ended = []
+        for session in self.sessions.values():
+            if session["station_id"] == station_id and session["status"] == "active":
+                ended.append(self.end(session["session_id"]))
+        return ended
 
     def active_count(self):
         return sum(1 for session in self.sessions.values() if session["status"] == "active")

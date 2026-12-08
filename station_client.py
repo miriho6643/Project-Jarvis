@@ -6,6 +6,7 @@ import json
 import os
 import time
 from pathlib import Path
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import numpy as np
 import sounddevice as sd
@@ -32,17 +33,26 @@ class StationClient:
         self.speaking = False
 
     def websocket_url(self):
-        base = self.server_url.replace("http://", "ws://").replace("https://", "wss://")
-        return f"{base}/ws/stations/{self.station_id}?token={self.token}"
+        parts = urlsplit(self.server_url)
+        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(parts.scheme.lower())
+        if scheme is None or not parts.netloc:
+            raise ValueError("server URL must include a valid http(s) or ws(s) scheme and host")
+        path = f"{parts.path.rstrip('/')}/ws/stations/{quote(self.station_id, safe='')}"
+        query = urlencode({"token": self.token})
+        return urlunsplit((scheme, parts.netloc, path, query, ""))
 
     async def send(self, event_type, payload=None):
-        if self.websocket:
-            await self.websocket.send(json.dumps({
-                "protocol": 1,
-                "type": event_type,
-                "payload": payload or {},
-                "timestamp": time.time(),
-            }))
+        if self.websocket is None:
+            raise ConnectionError("station WebSocket is not connected")
+        await self.websocket.send(json.dumps({
+            "protocol": 1,
+            "type": event_type,
+            "payload": payload or {},
+            "timestamp": time.time(),
+        }))
+
+    async def _read_audio(self, stream):
+        return await asyncio.to_thread(stream.read, self.chunk_size)
 
     def stop_playback(self):
         self.speaking = False
@@ -73,28 +83,29 @@ class StationClient:
         self.playback.write(pcm)
 
     async def receive_loop(self):
-        try:
-            async for raw in self.websocket:
-                try:
-                    message = json.loads(raw)
-                except (json.JSONDecodeError, TypeError):
-                    continue
-                if not isinstance(message, dict):
-                    continue
-                event_type = message.get("type")
-                payload = message.get("payload")
-                if not isinstance(payload, dict):
-                    payload = {}
-                if event_type == "server.speech.chunk":
-                    self.play_pcm(payload.get("audio_base64", ""), payload.get("sample_rate", 16000))
-                elif event_type == "server.speech.stop":
-                    if self.playback is not None:
-                        await asyncio.sleep(0.1)
-                        self.stop_playback()
-                elif event_type == "server.interrupt":
+        async for raw in self.websocket:
+            try:
+                message = json.loads(raw)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(message, dict):
+                continue
+            event_type = message.get("type")
+            payload = message.get("payload")
+            if not isinstance(payload, dict):
+                payload = {}
+            if event_type == "server.speech.chunk":
+                await asyncio.to_thread(
+                    self.play_pcm,
+                    payload.get("audio_base64", ""),
+                    payload.get("sample_rate", 16000),
+                )
+            elif event_type == "server.speech.stop":
+                if self.playback is not None:
+                    await asyncio.sleep(0.1)
                     self.stop_playback()
-        except websockets.exceptions.ConnectionClosed:
-            return
+            elif event_type == "server.interrupt":
+                self.stop_playback()
 
     async def capture_wakeword(self):
         import openwakeword
@@ -108,9 +119,9 @@ class StationClient:
         ) as stream:
             print("Listening for Hey Jarvis...")
             while True:
-                data, _ = stream.read(self.chunk_size)
+                data, _ = await self._read_audio(stream)
                 audio = np.frombuffer(data, dtype=np.int16)
-                prediction = model.predict(audio)
+                prediction = await asyncio.to_thread(model.predict, audio)
                 if prediction.get("hey_jarvis", 0) > 0.5:
                     model.reset()
                     await self.send("station.wakeword", {"language": os.getenv("JARVIS_CLIENT_LANGUAGE", "de")})
@@ -135,7 +146,7 @@ class StationClient:
         speech_started = False
         try:
             while True:
-                data, _ = active_stream.read(self.chunk_size)
+                data, _ = await self._read_audio(active_stream)
                 audio = np.frombuffer(data, dtype=np.int16)
                 level = rms(audio)
 
@@ -173,37 +184,61 @@ class StationClient:
                 if self.speaking:
                     await asyncio.sleep(0.1)
                     continue
-                data, _ = stream.read(self.chunk_size)
+                data, _ = await self._read_audio(stream)
                 audio = np.frombuffer(data, dtype=np.int16)
                 if rms(audio) > 500:
                     await self.capture_utterance(stream)
 
+    async def _run_connection(self):
+        async with websockets.connect(
+            self.websocket_url(),
+            ping_interval=20,
+            ping_timeout=10,
+            open_timeout=10,
+            close_timeout=5,
+        ) as websocket:
+            self.websocket = websocket
+            await self.send("station.register", {
+                "room": self.room,
+                "transport": "websocket",
+                "mode": self.mode,
+            })
+            receiver = asyncio.create_task(self.receive_loop())
+            capture = asyncio.create_task(
+                self.capture_wakeword()
+                if self.mode == "wakeword"
+                else self.capture_continuous()
+            )
+            tasks = (receiver, capture)
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    error = task.exception()
+                    if error is not None:
+                        raise error
+                raise ConnectionError("station WebSocket or audio capture stopped unexpectedly")
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                self.websocket = None
+                self.stop_playback()
+
     async def run(self):
         while True:
-            receiver = None
             try:
-                async with websockets.connect(
-                    self.websocket_url(),
-                    ping_interval=20,
-                    ping_timeout=10,
-                ) as websocket:
-                    self.websocket = websocket
-                    await self.send("station.register", {"room": self.room, "transport": "websocket", "mode": self.mode})
-                    receiver = asyncio.create_task(self.receive_loop())
-                    if self.mode == "wakeword":
-                        await self.capture_wakeword()
-                    else:
-                        await self.capture_continuous()
+                await self._run_connection()
             except KeyboardInterrupt:
                 raise
             except Exception as error:
-                print(f"Station connection lost: {error}; reconnecting in 3 seconds")
+                detail = str(error).replace(self.token, "<redacted>") if self.token else str(error)
+                print(
+                    f"Station connection ended ({type(error).__name__}: {detail}); "
+                    "reconnecting in 3 seconds"
+                )
                 self.websocket = None
                 await asyncio.sleep(3)
-            finally:
-                if receiver is not None:
-                    receiver.cancel()
-                    await asyncio.gather(receiver, return_exceptions=True)
 
 
 def main():

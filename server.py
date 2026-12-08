@@ -4,6 +4,7 @@ import binascii
 from contextlib import asynccontextmanager
 import hmac
 import json
+import logging
 import os
 import threading
 import time
@@ -42,6 +43,7 @@ from skills.skill_registry import Skill, SkillRegistry
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 load_dotenv(PROJECT_ROOT / ".env")
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -354,15 +356,17 @@ async def station_socket(websocket: WebSocket, station_id: str):
             elif event_type == INTERRUPT:
                 await send_json(websocket, INTERRUPT, {"session_id": payload.get("session_id")})
 
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as error:
+        logger.info("Station %s disconnected (code %s)", station_id, error.code)
     except Exception as error:
         memory_store.audit("station_error", station_id, {"error": str(error)})
+        logger.exception("Station %s connection failed", station_id)
     finally:
         if connections.get(station_id) is websocket:
             connections.pop(station_id, None)
-        station_registry.disconnect(station_id)
-        memory_store.audit("station_disconnected", station_id)
+            station_registry.disconnect(station_id)
+            sessions.end_for_station(station_id)
+            memory_store.audit("station_disconnected", station_id)
 
 
 if __name__ == "__main__":

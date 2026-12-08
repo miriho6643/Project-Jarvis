@@ -2,10 +2,12 @@ import asyncio
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
+import websockets
 
 from core.event_bus import EventBus
 from core.permissions import PermissionLevel, PermissionManager
@@ -51,11 +53,18 @@ def test_session_manager_gets_latest_active_session():
     manager = SessionManager()
     first = manager.start("room-a", "de")
     second = manager.start("room-a", "en")
-    assert manager.get(first["session_id"])["status"] == "active"
+    assert manager.get(first["session_id"])["status"] == "ended"
     assert manager.get_for_station("room-a")["session_id"] == second["session_id"]
-    assert manager.active_count() == 2
-    assert manager.end(second["session_id"])["status"] == "ended"
     assert manager.active_count() == 1
+    assert manager.end(second["session_id"])["status"] == "ended"
+    assert manager.active_count() == 0
+
+    manager.start("room-a", "de")
+    manager.start("room-b", "en")
+    ended = manager.end_for_station("room-a")
+    assert len(ended) == 1
+    assert manager.get_for_station("room-a") is None
+    assert manager.get_for_station("room-b") is not None
 
 
 def test_station_registry_handles_timeout_and_disconnect():
@@ -158,8 +167,67 @@ def test_station_helpers_and_invalid_audio_are_safe():
     assert station_client.rms(np.array([0, 1000], dtype=np.int16)) > 0
     client = station_client.StationClient("http://127.0.0.1:8000", "room", "token")
     assert client.websocket_url() == "ws://127.0.0.1:8000/ws/stations/room?token=token"
+    encoded = station_client.StationClient(
+        "https://example.test:8443/base",
+        "room west",
+        "a+/=",
+    )
+    assert encoded.websocket_url() == (
+        "wss://example.test:8443/base/ws/stations/room%20west?token=a%2B%2F%3D"
+    )
+    with pytest.raises(ValueError):
+        station_client.StationClient("example.test:8000", "room", "token").websocket_url()
     client.play_pcm("not valid base64")
     assert client.playback is None
+    with pytest.raises(ConnectionError):
+        asyncio.run(client.send("station.heartbeat"))
+
+
+def test_station_audio_reads_do_not_block_async_loop():
+    class SlowStream:
+        def read(self, chunk_size):
+            time.sleep(0.1)
+            return bytes(chunk_size * 2), None
+
+    client = station_client.StationClient("http://localhost:8000", "room", "token")
+
+    async def verify_read_is_offloaded():
+        read_task = asyncio.create_task(client._read_audio(SlowStream()))
+        await asyncio.sleep(0.01)
+        assert not read_task.done()
+        data, _ = await read_task
+        assert len(data) == client.chunk_size * 2
+
+    asyncio.run(verify_read_is_offloaded())
+
+
+def test_station_client_detects_websocket_close_and_cancels_capture():
+    client = station_client.StationClient("ws://127.0.0.1:8000", "test-room", "test-token")
+    capture_cancelled = asyncio.Event()
+
+    async def wait_for_capture():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            capture_cancelled.set()
+
+    client.capture_wakeword = wait_for_capture
+
+    async def close_after_registration(websocket):
+        registration = json.loads(await websocket.recv())
+        assert registration["type"] == "station.register"
+        await websocket.close()
+
+    async def verify_disconnect_handling():
+        async with websockets.serve(close_after_registration, "127.0.0.1", 0) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            client.server_url = f"ws://127.0.0.1:{port}"
+            with pytest.raises(ConnectionError, match="stopped unexpectedly"):
+                await client._run_connection()
+        assert capture_cancelled.is_set()
+        assert client.websocket is None
+
+    asyncio.run(verify_disconnect_handling())
 
 
 def test_station_client_uses_its_separate_environment(monkeypatch):
@@ -241,3 +309,42 @@ def test_server_api_validation_and_authentication():
             json={"value": 1},
         )
         assert unknown.status_code == 404
+
+        with client.websocket_connect("/ws/stations/livingroom?token=unit-station") as websocket:
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.register",
+                "payload": {"room": "Living Room", "transport": "websocket"},
+            })
+            assert websocket.receive_json()["type"] == "station.registered"
+
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.heartbeat",
+                "payload": {},
+            })
+            assert websocket.receive_json()["type"] == "station.heartbeat.ack"
+
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.wakeword",
+                "payload": {"language": "de"},
+            })
+            assert websocket.receive_json()["type"] == "station.session.started"
+
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.audio.start",
+                "payload": {"sample_rate": 16000},
+            })
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.audio.chunk",
+                "payload": {"audio_base64": ""},
+            })
+            websocket.send_json({
+                "protocol": 1,
+                "type": "station.audio.stop",
+                "payload": {"sample_rate": 16000},
+            })
+        assert server.sessions.active_count() == 0
