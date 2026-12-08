@@ -10,6 +10,12 @@ import pytest
 import websockets
 
 from core.event_bus import EventBus
+from core.conversation_summary import (
+    MAX_SUMMARY_CHARS,
+    build_summary_messages,
+    clean_summary,
+    history_with_summary,
+)
 from core.permissions import PermissionLevel, PermissionManager
 from core.planner import TaskPlanner
 from core.session_manager import SessionManager
@@ -38,6 +44,37 @@ def test_task_planner_returns_known_and_fallback_steps():
 
     fallback = planner.plan("", "livingroom")
     assert fallback["steps"][0]["skill"] == "conversation"
+
+
+def test_conversation_summary_is_bounded_and_rejects_empty_response_text():
+    history = [
+        {"role": "user", "content": "I prefer short answers."},
+        {"role": "assistant", "content": "Understood."},
+    ]
+    messages = build_summary_messages(history, "User speaks German.", "de")
+    assert len(messages) == 2
+    assert messages[0]["role"] == "system"
+    source = json.loads(messages[1]["content"])
+    assert source["previous_summary"] == "User speaks German."
+    assert source["archived_messages"] == history
+
+    assert clean_summary(
+        "Da Sie keinen Text zum Zusammenfassen bereitgestellt haben. Bitte fügen Sie Text hinzu."
+    ) == ""
+    assert len(clean_summary("word " * (MAX_SUMMARY_CHARS + 10))) <= MAX_SUMMARY_CHARS
+    assert build_summary_messages([{"role": "tool", "content": "ignored"}], "", "de") == []
+
+
+def test_summary_context_is_used_without_mutating_saved_history():
+    history = [
+        {"role": "system", "content": "Base instructions"},
+        {"role": "user", "content": "Latest question"},
+    ]
+    model_history = history_with_summary(history, "User prefers concise answers.")
+    assert model_history[1]["role"] == "system"
+    assert "User prefers concise answers." in model_history[1]["content"]
+    assert model_history[-1] == history[-1]
+    assert len(history) == 2
 
 
 def test_permission_manager_accepts_enum_and_string_but_rejects_invalid():

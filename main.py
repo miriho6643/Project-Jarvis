@@ -8,6 +8,11 @@ import sounddevice as sd
 from piper import PiperVoice
 from mcrcon import MCRcon # pip install mcrcon
 from language_catalog import LANGUAGE_CATALOG
+from core.conversation_summary import (
+    build_summary_messages,
+    clean_summary,
+    history_with_summary,
+)
 
 # ========= 1. SETUP =========
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
@@ -560,7 +565,7 @@ if os.path.exists(MEMORY_FILE):
         with open(MEMORY_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
         conversation_history = data.get("history", DEFAULT_HISTORY)
-        summary = data.get("summary", "")
+        summary = clean_summary(data.get("summary", ""))
         current_language = data.get("language", DEFAULT_LANGUAGE)
         if current_language not in SUPPORTED_LANGUAGES:
             current_language = DEFAULT_LANGUAGE
@@ -1274,9 +1279,11 @@ def chat_with_fallback(messages, model_list=None):
     raise Exception(f"Kein Modell verfügbar: {last_error}")
 
 def summarize_conversation(history, language):
-    prompt = "Summarize in four sentences." if language == "en" else "Fasse in vier Sätzen zusammen."
-    res, _ = chat_with_fallback(history + [{"role": "user", "content": prompt}])
-    return res.choices[0].message.content or ""
+    messages = build_summary_messages(history, summary, language)
+    if not messages:
+        return ""
+    res, _ = chat_with_fallback(messages)
+    return clean_summary(res.choices[0].message.content)
 
 def execute_tool_call(tool_name, raw_arguments=None):
     tool_function = globals().get(tool_name)
@@ -1330,18 +1337,26 @@ def detect_and_execute_plaintext_tool(response_text):
 
 def ask_ai(text):
     global conversation_history, summary, current_language
+    if not conversation_history:
+        conversation_history = DEFAULT_HISTORY.copy()
     conversation_history[0] = {"role": "system", "content": build_system_prompt(current_language)}
     model_list = select_models(text)
     conversation_history.append({"role": "user", "content": text})
     if len(conversation_history) > 16 and time.time() - (getattr(ask_ai, "last_summary_ts", 0)) > 45:
-        new_summary = summarize_conversation(conversation_history[1:-8], current_language).strip()
-        if new_summary:
-            summary = f"{summary}\n{new_summary}" if summary else new_summary
-        conversation_history = [conversation_history[0]] + conversation_history[-8:]
-        ask_ai.last_summary_ts = time.time()
-        save_memory()
+        try:
+            new_summary = summarize_conversation(conversation_history[1:-8], current_language)
+            if new_summary:
+                summary = new_summary
+                conversation_history = [conversation_history[0]] + conversation_history[-8:]
+                save_memory()
+            else:
+                print("[MEMORY] Summarization returned no useful summary; keeping the full conversation history.")
+        except Exception as error:
+            print(f"[MEMORY] Could not summarize conversation; keeping the full conversation history: {error}")
+        finally:
+            ask_ai.last_summary_ts = time.time()
 
-    response, _ = chat_with_fallback(conversation_history, model_list)
+    response, _ = chat_with_fallback(history_with_summary(conversation_history, summary), model_list)
     tool_rounds = 0
     while True:
         msg = response.choices[0].message
@@ -1361,7 +1376,7 @@ def ask_ai(text):
             result = execute_tool_call(tool_name, getattr(tc.function, "arguments", None))
             conversation_history.append({"role": "tool", "tool_call_id": tc.id, "content": result})
         tool_rounds += 1
-        response, _ = chat_with_fallback(conversation_history, model_list)
+        response, _ = chat_with_fallback(history_with_summary(conversation_history, summary), model_list)
     conversation_history.append({"role": "assistant", "content": ai_message}); save_memory(); return ai_message
 
 # ========= 5. SPEECH LOOP =========
