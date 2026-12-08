@@ -118,6 +118,7 @@ The files are intentionally separate. The station client uses `JARVIS_CLIENT_*` 
 | `JARVIS_CLIENT_MODE` | Station capture mode: `wakeword` or `always_listening`. Independent of assistant `ACTIVATION_MODE`. |
 | `JARVIS_CLIENT_MIC_DEVICE` | Optional audio-device index or name; blank uses the system default. |
 | `JARVIS_CLIENT_LANGUAGE` | Language code reported when a wakeword starts a session. |
+| `JARVIS_CLIENT_HEARTBEAT_INTERVAL` | Seconds between presence updates; keep it shorter than server `STATION_HEARTBEAT_TIMEOUT` (default 10s vs 30s). |
 
 The assistant also stores active language and conversation history in `memory.json`, which is local and ignored by Git.
 

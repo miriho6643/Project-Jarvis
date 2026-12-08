@@ -201,6 +201,31 @@ def test_station_audio_reads_do_not_block_async_loop():
     asyncio.run(verify_read_is_offloaded())
 
 
+def test_station_client_sends_periodic_presence_heartbeats():
+    client = station_client.StationClient("http://localhost:8000", "room", "token")
+    client.heartbeat_interval = 0.01
+
+    class RecordingWebSocket:
+        def __init__(self):
+            self.messages = []
+
+        async def send(self, message):
+            self.messages.append(json.loads(message))
+
+    async def verify_heartbeats():
+        websocket = RecordingWebSocket()
+        client.websocket = websocket
+        task = asyncio.create_task(client.heartbeat_loop())
+        await asyncio.sleep(0.035)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        client.websocket = None
+        assert len(websocket.messages) >= 2
+        assert all(message["type"] == "station.heartbeat" for message in websocket.messages)
+
+    asyncio.run(verify_heartbeats())
+
+
 def test_station_client_detects_websocket_close_and_cancels_capture():
     client = station_client.StationClient("ws://127.0.0.1:8000", "test-room", "test-token")
     capture_cancelled = asyncio.Event()

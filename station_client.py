@@ -12,6 +12,7 @@ import numpy as np
 import sounddevice as sd
 import websockets
 from dotenv import load_dotenv
+from core.protocol import HEARTBEAT
 
 
 def rms(int16_audio):
@@ -31,6 +32,9 @@ class StationClient:
         self.websocket = None
         self.playback = None
         self.speaking = False
+        self.heartbeat_interval = float(os.getenv("JARVIS_CLIENT_HEARTBEAT_INTERVAL", "10"))
+        if self.heartbeat_interval <= 0:
+            raise ValueError("JARVIS_CLIENT_HEARTBEAT_INTERVAL must be greater than zero")
 
     def websocket_url(self):
         parts = urlsplit(self.server_url)
@@ -53,6 +57,11 @@ class StationClient:
 
     async def _read_audio(self, stream):
         return await asyncio.to_thread(stream.read, self.chunk_size)
+
+    async def heartbeat_loop(self):
+        while True:
+            await self.send(HEARTBEAT)
+            await asyncio.sleep(self.heartbeat_interval)
 
     def stop_playback(self):
         self.speaking = False
@@ -209,7 +218,8 @@ class StationClient:
                 if self.mode == "wakeword"
                 else self.capture_continuous()
             )
-            tasks = (receiver, capture)
+            heartbeat = asyncio.create_task(self.heartbeat_loop())
+            tasks = (receiver, capture, heartbeat)
             try:
                 done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
