@@ -61,6 +61,18 @@ Jarvis automatically checks/downloads assets for the active language. For German
 
 The Jarvis German voice is licensed **CC BY-NC-SA 4.0**: it is for non-commercial use only, and redistribution must include its license. Review the [model card](https://huggingface.co/ufozone/piper-de_DE-jarvis-high) before use or redistribution. Downloaded model files stay in the ignored `voices/` directory and are not included in this repository.
 
+To compare German voices, listen to the [Piper samples](https://rhasspy.github.io/piper-samples/). Other options in the official catalog include [Thorsten High](https://huggingface.co/rhasspy/piper-voices/tree/main/de/de_DE/thorsten/high), [Thorsten Emotional Medium](https://huggingface.co/rhasspy/piper-voices/tree/main/de/de_DE/thorsten_emotional/medium), and [Kerstin Medium](https://huggingface.co/rhasspy/piper-voices/tree/main/de/de_DE/kerstin/medium). Quality and voice style are subjective; check each voice's model card and license before choosing.
+
+### Add or change a voice with a link
+
+Set `PIPER_VOICE_URL_<LANGUAGE>` in `.env`, then restart Jarvis. For example, to keep using the built-in German Jarvis voice:
+
+```dotenv
+PIPER_VOICE_URL_DE=https://huggingface.co/ufozone/piper-de_DE-jarvis-high
+```
+
+A Hugging Face model-page link is expected to contain `model.onnx` and `config.json`. Alternatively, use a direct `.onnx` download link; Jarvis derives the usual `.onnx.json` config URL. Set `PIPER_VOICE_CONFIG_URL_DE` too if the config has a different URL or filename. Voice assets download automatically to the ignored `voices/` folder. `PIPER_MODEL_PATH_<LANGUAGE>` still overrides the local model file location. Existing voice fallback settings remain in effect when a preferred voice fails.
+
 To preload all catalog assets, run:
 
 ```powershell
@@ -100,6 +112,8 @@ The files are intentionally separate. The station client uses `JARVIS_CLIENT_*` 
 | `ACTIVATION_MODE` | Assistant microphone default: `wakeword` or `always_listening`. Saved preference in `memory.json` can take precedence. |
 | `VOSK_MODEL_PATH`, `VOSK_MODEL_PATH_<LANG>` | Optional Vosk model directory overrides. |
 | `PIPER_MODEL_PATH_<LANG>` | Optional Piper voice file override for a language. |
+| `PIPER_VOICE_URL_<LANG>` | Optional Hugging Face model-page or direct ONNX link for that language's preferred Piper voice. |
+| `PIPER_VOICE_CONFIG_URL_<LANG>` | Optional config link when it is not at the model page's `config.json` or beside the ONNX file. |
 | `HA_URL`, `BEARER_TOKEN` | Optional Home Assistant API URL and private access token. Leave the token blank if unused. |
 | `MC_RCON_HOST`, `MC_RCON_PORT`, `MC_RCON_PASSWORD` | Optional Minecraft RCON connection settings. Keep the password private. |
 | `JARVIS_SERVER_HOST` | Address to bind the central server. `127.0.0.1` is local-only; `0.0.0.0` accepts network connections and should only be used on a trusted/protected network. |

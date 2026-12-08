@@ -13,6 +13,7 @@ from core.conversation_summary import (
     clean_summary,
     history_with_summary,
 )
+from core.piper_voice_source import piper_voice_source
 
 # ========= 1. SETUP =========
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
@@ -20,22 +21,21 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 LANGUAGE_NAMES = {code: details["name"] for code, details in LANGUAGE_CATALOG.items()}
 LANGUAGE_LOCALES = {code: details["locale"] for code, details in LANGUAGE_CATALOG.items()}
 VOSK_MODEL_NAMES = {code: details["vosk_model"] for code, details in LANGUAGE_CATALOG.items()}
-PIPER_MODEL_NAMES = {
-    code: details.get("piper_primary", {}).get("filename", details["piper_path"].rsplit("/", 1)[-1])
+PIPER_VOICE_SOURCES = {
+    code: piper_voice_source(code, details, os.environ)
     for code, details in LANGUAGE_CATALOG.items()
 }
+PIPER_MODEL_NAMES = {code: source.filename for code, source in PIPER_VOICE_SOURCES.items()}
 VOSK_MODEL_URLS = {
     code: f"https://alphacephei.com/vosk/models/{details['vosk_model']}.zip"
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_REPO_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 PIPER_VOICE_URLS = {
-    code: [details.get("piper_primary", {}).get("model_url", PIPER_REPO_BASE + details["piper_path"])]
-    for code, details in LANGUAGE_CATALOG.items()
+    code: [source.model_url] for code, source in PIPER_VOICE_SOURCES.items()
 }
 PIPER_VOICE_JSON_URLS = {
-    code: [details.get("piper_primary", {}).get("config_url", PIPER_REPO_BASE + details["piper_path"] + ".json")]
-    for code, details in LANGUAGE_CATALOG.items()
+    code: [source.config_url] for code, source in PIPER_VOICE_SOURCES.items()
 }
 PIPER_FALLBACK_NAMES = {
     code: details["piper_path"].rsplit("/", 1)[-1]

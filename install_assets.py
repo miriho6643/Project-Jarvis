@@ -1,29 +1,30 @@
 import os
 import zipfile
 import requests
+from dotenv import load_dotenv
 from language_catalog import LANGUAGE_CATALOG
+from core.piper_voice_source import piper_voice_source
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 VOICES_DIR = os.path.join(PROJECT_ROOT, "voices")
 
 VOSK_MODEL_NAMES = {code: details["vosk_model"] for code, details in LANGUAGE_CATALOG.items()}
-PIPER_MODEL_NAMES = {
-    code: details.get("piper_primary", {}).get("filename", details["piper_path"].rsplit("/", 1)[-1])
+PIPER_VOICE_SOURCES = {
+    code: piper_voice_source(code, details, os.environ)
     for code, details in LANGUAGE_CATALOG.items()
 }
+PIPER_MODEL_NAMES = {code: source.filename for code, source in PIPER_VOICE_SOURCES.items()}
 VOSK_MODEL_URLS = {
     code: f"https://alphacephei.com/vosk/models/{details['vosk_model']}.zip"
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_REPO_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 PIPER_VOICE_URLS = {
-    code: [details.get("piper_primary", {}).get("model_url", PIPER_REPO_BASE + details["piper_path"])]
-    for code, details in LANGUAGE_CATALOG.items()
+    code: [source.model_url] for code, source in PIPER_VOICE_SOURCES.items()
 }
 PIPER_VOICE_JSON_URLS = {
-    code: [details.get("piper_primary", {}).get("config_url", PIPER_REPO_BASE + details["piper_path"] + ".json")]
-    for code, details in LANGUAGE_CATALOG.items()
+    code: [source.config_url] for code, source in PIPER_VOICE_SOURCES.items()
 }
 PIPER_FALLBACK_NAMES = {
     code: details["piper_path"].rsplit("/", 1)[-1]
@@ -98,7 +99,10 @@ def ensure_piper_voice(language):
     language = str(language).lower()
     if language not in LANGUAGE_CATALOG:
         raise KeyError(f"Unknown language code: {language}")
-    model_name = PIPER_MODEL_NAMES[language]
+    source = piper_voice_source(language, LANGUAGE_CATALOG[language], os.environ)
+    model_name = source.filename
+    model_url = source.model_url
+    config_url = source.config_url
     target_path = os.path.join(VOICES_DIR, model_name)
     json_path = target_path + ".json"
     if os.path.isfile(target_path) and os.path.isfile(json_path):
@@ -106,9 +110,9 @@ def ensure_piper_voice(language):
         return target_path
 
     try:
-        download_first_available(PIPER_VOICE_URLS[language], target_path)
+        download_first_available([model_url], target_path)
         if not os.path.isfile(json_path):
-            download_first_available(PIPER_VOICE_JSON_URLS[language], json_path)
+            download_first_available([config_url], json_path)
         print(f"[OK] Installed Piper voice {language}")
         return target_path
     except requests.RequestException as error:
@@ -140,4 +144,5 @@ def ensure_all_assets():
 
 
 if __name__ == "__main__":
+    load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
     ensure_all_assets()

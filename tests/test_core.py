@@ -17,6 +17,7 @@ from core.conversation_summary import (
     history_with_summary,
 )
 from core.permissions import PermissionLevel, PermissionManager
+from core.piper_voice_source import piper_voice_source, resolve_piper_voice_link
 from core.planner import TaskPlanner
 from core.session_manager import SessionManager
 from integrations.pc_control import open_application
@@ -44,6 +45,41 @@ def test_task_planner_returns_known_and_fallback_steps():
 
     fallback = planner.plan("", "livingroom")
     assert fallback["steps"][0]["skill"] == "conversation"
+
+
+def test_piper_voice_can_be_selected_with_a_hugging_face_link():
+    repo_source = resolve_piper_voice_link(
+        "https://huggingface.co/example/piper-de_voice"
+    )
+    assert repo_source.model_url == (
+        "https://huggingface.co/example/piper-de_voice/resolve/main/model.onnx"
+    )
+    assert repo_source.config_url == (
+        "https://huggingface.co/example/piper-de_voice/resolve/main/config.json"
+    )
+    assert repo_source.filename == "piper-de_voice.onnx"
+
+    file_source = resolve_piper_voice_link(
+        "https://huggingface.co/example/piper-voices/blob/main/de/voice.onnx?download=true"
+    )
+    assert file_source.model_url == (
+        "https://huggingface.co/example/piper-voices/resolve/main/de/voice.onnx?download=true"
+    )
+    assert file_source.config_url == (
+        "https://huggingface.co/example/piper-voices/resolve/main/de/voice.onnx.json?download=true"
+    )
+
+    custom_source = piper_voice_source(
+        "de",
+        {"piper_path": "de/de_DE/thorsten/medium/old.onnx"},
+        {
+            "PIPER_VOICE_URL_DE": "https://huggingface.co/example/voice",
+            "PIPER_VOICE_CONFIG_URL_DE": "https://cdn.example/voice-config.json",
+        },
+    )
+    assert custom_source.config_url == "https://cdn.example/voice-config.json"
+    with pytest.raises(ValueError):
+        resolve_piper_voice_link("not-a-url")
 
 
 def test_conversation_summary_is_bounded_and_rejects_empty_response_text():
