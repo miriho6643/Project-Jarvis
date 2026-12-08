@@ -2,7 +2,17 @@ LANGUAGE_CATALOG = {
     "ar": {"name": "العربية", "locale": "ar-TN", "vosk_model": "vosk-model-small-ar-tn-0.1-linto", "piper_path": "ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx"},
     "ca": {"name": "Català", "locale": "ca-ES", "vosk_model": "vosk-model-small-ca-0.4", "piper_path": "ca/ca_ES/upc_ona/medium/ca_ES-upc_ona-medium.onnx"},
     "cs": {"name": "Čeština", "locale": "cs-CZ", "vosk_model": "vosk-model-small-cs-0.4-rhasspy", "piper_path": "cs/cs_CZ/jirka/medium/cs_CZ-jirka-medium.onnx"},
-    "de": {"name": "Deutsch", "locale": "de-DE", "vosk_model": "vosk-model-small-de-0.15", "piper_path": "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx"},
+    "de": {
+        "name": "Deutsch",
+        "locale": "de-DE",
+        "vosk_model": "vosk-model-small-de-0.15",
+        "piper_path": "de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx",
+        "piper_primary": {
+            "filename": "de_DE-jarvis-high.onnx",
+            "model_url": "https://huggingface.co/ufozone/piper-de_DE-jarvis-high/resolve/main/model.onnx",
+            "config_url": "https://huggingface.co/ufozone/piper-de_DE-jarvis-high/resolve/main/config.json",
+        },
+    },
     "en": {"name": "English", "locale": "en-US", "vosk_model": "vosk-model-small-en-us-0.15", "piper_path": "en/en_US/lessac/medium/en_US-lessac-medium.onnx"},
     "es": {"name": "Español", "locale": "es-ES", "vosk_model": "vosk-model-small-es-0.42", "piper_path": "es/es_ES/davefx/medium/es_ES-davefx-medium.onnx"},
     "fa": {"name": "فارسی", "locale": "fa-IR", "vosk_model": "vosk-model-small-fa-0.42", "piper_path": "fa/fa_IR/amir/medium/fa_IR-amir-medium.onnx"},

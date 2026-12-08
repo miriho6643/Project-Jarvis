@@ -8,19 +8,35 @@ MODELS_DIR = os.path.join(PROJECT_ROOT, "models")
 VOICES_DIR = os.path.join(PROJECT_ROOT, "voices")
 
 VOSK_MODEL_NAMES = {code: details["vosk_model"] for code, details in LANGUAGE_CATALOG.items()}
-PIPER_MODEL_NAMES = {code: details["piper_path"].rsplit("/", 1)[-1] for code, details in LANGUAGE_CATALOG.items()}
+PIPER_MODEL_NAMES = {
+    code: details.get("piper_primary", {}).get("filename", details["piper_path"].rsplit("/", 1)[-1])
+    for code, details in LANGUAGE_CATALOG.items()
+}
 VOSK_MODEL_URLS = {
     code: f"https://alphacephei.com/vosk/models/{details['vosk_model']}.zip"
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_REPO_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 PIPER_VOICE_URLS = {
-    code: [PIPER_REPO_BASE + details["piper_path"]]
+    code: [details.get("piper_primary", {}).get("model_url", PIPER_REPO_BASE + details["piper_path"])]
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_VOICE_JSON_URLS = {
-    code: [PIPER_REPO_BASE + details["piper_path"] + ".json"]
+    code: [details.get("piper_primary", {}).get("config_url", PIPER_REPO_BASE + details["piper_path"] + ".json")]
     for code, details in LANGUAGE_CATALOG.items()
+}
+PIPER_FALLBACK_NAMES = {
+    code: details["piper_path"].rsplit("/", 1)[-1]
+    for code, details in LANGUAGE_CATALOG.items()
+    if "piper_primary" in details
+}
+PIPER_FALLBACK_URLS = {
+    code: PIPER_REPO_BASE + LANGUAGE_CATALOG[code]["piper_path"]
+    for code in PIPER_FALLBACK_NAMES
+}
+PIPER_FALLBACK_JSON_URLS = {
+    code: PIPER_FALLBACK_URLS[code] + ".json"
+    for code in PIPER_FALLBACK_NAMES
 }
 
 def download_file(url, path):
@@ -96,7 +112,21 @@ def ensure_piper_voice(language):
         print(f"[OK] Installed Piper voice {language}")
         return target_path
     except requests.RequestException as error:
-        print(f"[WARN] Piper voice {language} could not be downloaded from the configured URL: {error}")
+        print(f"[WARN] Preferred Piper voice {language} could not be downloaded: {error}")
+        fallback_name = PIPER_FALLBACK_NAMES.get(language)
+        if fallback_name:
+            fallback_path = os.path.join(VOICES_DIR, fallback_name)
+            fallback_json_path = fallback_path + ".json"
+            if os.path.isfile(fallback_path) and os.path.isfile(fallback_json_path):
+                print(f"[OK] Using fallback Piper voice {language}: {fallback_path}")
+                return fallback_path
+            try:
+                download_first_available(PIPER_FALLBACK_URLS[language], fallback_path)
+                download_first_available(PIPER_FALLBACK_JSON_URLS[language], fallback_json_path)
+                print(f"[OK] Installed fallback Piper voice {language}")
+                return fallback_path
+            except requests.RequestException as fallback_error:
+                print(f"[WARN] Fallback Piper voice {language} could not be downloaded: {fallback_error}")
         print(f"[WARN] Local voice remains unavailable; continue without speech synthesis for {language}.")
         return None
 

@@ -15,19 +15,35 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 LANGUAGE_NAMES = {code: details["name"] for code, details in LANGUAGE_CATALOG.items()}
 LANGUAGE_LOCALES = {code: details["locale"] for code, details in LANGUAGE_CATALOG.items()}
 VOSK_MODEL_NAMES = {code: details["vosk_model"] for code, details in LANGUAGE_CATALOG.items()}
-PIPER_MODEL_NAMES = {code: details["piper_path"].rsplit("/", 1)[-1] for code, details in LANGUAGE_CATALOG.items()}
+PIPER_MODEL_NAMES = {
+    code: details.get("piper_primary", {}).get("filename", details["piper_path"].rsplit("/", 1)[-1])
+    for code, details in LANGUAGE_CATALOG.items()
+}
 VOSK_MODEL_URLS = {
     code: f"https://alphacephei.com/vosk/models/{details['vosk_model']}.zip"
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_REPO_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
 PIPER_VOICE_URLS = {
-    code: [PIPER_REPO_BASE + details["piper_path"]]
+    code: [details.get("piper_primary", {}).get("model_url", PIPER_REPO_BASE + details["piper_path"])]
     for code, details in LANGUAGE_CATALOG.items()
 }
 PIPER_VOICE_JSON_URLS = {
-    code: [PIPER_REPO_BASE + details["piper_path"] + ".json"]
+    code: [details.get("piper_primary", {}).get("config_url", PIPER_REPO_BASE + details["piper_path"] + ".json")]
     for code, details in LANGUAGE_CATALOG.items()
+}
+PIPER_FALLBACK_NAMES = {
+    code: details["piper_path"].rsplit("/", 1)[-1]
+    for code, details in LANGUAGE_CATALOG.items()
+    if "piper_primary" in details
+}
+PIPER_FALLBACK_URLS = {
+    code: PIPER_REPO_BASE + LANGUAGE_CATALOG[code]["piper_path"]
+    for code in PIPER_FALLBACK_NAMES
+}
+PIPER_FALLBACK_JSON_URLS = {
+    code: PIPER_FALLBACK_URLS[code] + ".json"
+    for code in PIPER_FALLBACK_NAMES
 }
 configured_languages = tuple(dict.fromkeys(
     language.strip().lower()
@@ -478,15 +494,25 @@ def resolve_vosk_model_path(language):
     return model_path
 
 
-def ensure_piper_voice(language):
+def ensure_piper_voice(language, fallback=False):
     language = language.strip().lower()
     if language not in PIPER_VOICE_URLS:
         raise ValueError(f"Unsupported Piper language: {language}")
 
-    model_name = PIPER_MODEL_NAMES[language]
-    target_path = os.getenv(f"PIPER_MODEL_PATH_{language.upper()}")
-    if not target_path:
+    if fallback:
+        model_name = PIPER_FALLBACK_NAMES.get(language)
+        if not model_name:
+            raise ValueError(f"No fallback Piper voice configured for {language}")
+        model_urls = [PIPER_FALLBACK_URLS[language]]
+        config_urls = [PIPER_FALLBACK_JSON_URLS[language]]
         target_path = os.path.join(VOICES_DIR, model_name)
+    else:
+        model_name = PIPER_MODEL_NAMES[language]
+        model_urls = PIPER_VOICE_URLS[language]
+        config_urls = PIPER_VOICE_JSON_URLS[language]
+        target_path = os.getenv(f"PIPER_MODEL_PATH_{language.upper()}")
+        if not target_path:
+            target_path = os.path.join(VOICES_DIR, model_name)
     if not os.path.isabs(target_path):
         target_path = os.path.join(PROJECT_ROOT, target_path)
 
@@ -494,23 +520,31 @@ def ensure_piper_voice(language):
     if os.path.isfile(target_path) and os.path.isfile(json_path):
         return target_path
 
-    if not AUTO_INSTALL_ASSETS:
+    if not AUTO_INSTALL_ASSETS and not fallback:
+        fallback_path = ensure_piper_voice(language, fallback=True) if language in PIPER_FALLBACK_NAMES else None
+        if fallback_path:
+            return fallback_path
         raise FileNotFoundError(f"Piper voice for {language} not found: {target_path}")
+    if not AUTO_INSTALL_ASSETS:
+        raise FileNotFoundError(f"Fallback Piper voice for {language} not found: {target_path}")
 
     print(f"[ASSET] Downloading Piper voice for {language} to {target_path}...")
     try:
-        download_first_available(PIPER_VOICE_URLS[language], target_path)
+        download_first_available(model_urls, target_path)
         if not os.path.exists(json_path):
-            download_first_available(PIPER_VOICE_JSON_URLS[language], json_path)
+            download_first_available(config_urls, json_path)
         return target_path
     except requests.RequestException as error:
-        print(f"[ASSET] Piper voice for {language} could not be downloaded; keeping local files as-is. ({error})")
+        kind = "fallback " if fallback else ""
+        print(f"[ASSET] Preferred {kind}Piper voice for {language} could not be downloaded. ({error})")
+        if not fallback and language in PIPER_FALLBACK_NAMES:
+            return ensure_piper_voice(language, fallback=True)
         return target_path if os.path.isfile(target_path) else None
 
 
 def ensure_local_assets():
     ensure_vosk_model(current_language)
-    ensure_piper_voice(current_language)
+    return ensure_piper_voice(current_language)
 
 
 DEFAULT_HISTORY = [{"role": "system", "content": build_system_prompt(DEFAULT_LANGUAGE)}]
@@ -556,7 +590,7 @@ def save_memory():
     os.replace(temporary_file, MEMORY_FILE)
 
 # TTS
-ensure_local_assets()
+INITIAL_PIPER_PATH = ensure_local_assets()
 TTS_MODEL_PATHS = {
     language: os.getenv(
         f"PIPER_MODEL_PATH_{language.upper()}",
@@ -564,13 +598,44 @@ TTS_MODEL_PATHS = {
     )
     for language in SUPPORTED_LANGUAGES
 }
+if INITIAL_PIPER_PATH:
+    TTS_MODEL_PATHS[current_language] = INITIAL_PIPER_PATH
+
+
+def load_piper_voice(language, model_path):
+    try:
+        return PiperVoice.load(model_path)
+    except Exception as primary_error:
+        if language not in PIPER_FALLBACK_NAMES:
+            raise
+        fallback_path = ensure_piper_voice(language, fallback=True)
+        if not fallback_path or os.path.abspath(fallback_path) == os.path.abspath(model_path):
+            raise
+        try:
+            voice = PiperVoice.load(fallback_path)
+        except Exception as fallback_error:
+            raise RuntimeError(
+                f"Could not load preferred or fallback Piper voice for {language}"
+            ) from fallback_error
+        print(f"[TTS] Preferred voice failed; loaded fallback voice: {fallback_path}")
+        return voice
+
+
 tts_voices = {}
 for language, path in TTS_MODEL_PATHS.items():
     if not os.path.isfile(path):
-        print(f"[TTS] No {LANGUAGE_NAMES[language]} voice at {path}; using a fallback only if available.")
+        if language in PIPER_FALLBACK_NAMES and os.path.isfile(
+            os.path.join(VOICES_DIR, PIPER_FALLBACK_NAMES[language])
+        ):
+            path = ensure_piper_voice(language, fallback=True)
+        if not path or not os.path.isfile(path):
+            print(f"[TTS] No {LANGUAGE_NAMES[language]} voice at {path}; skipping.")
+            continue
+    if not os.path.isfile(path + ".json"):
+        print(f"[TTS] Piper voice config is missing for {LANGUAGE_NAMES[language]}: {path}.json")
         continue
     try:
-        tts_voices[language] = PiperVoice.load(path)
+        tts_voices[language] = load_piper_voice(language, path)
         print(f"[TTS] Loaded {LANGUAGE_NAMES[language]} voice: {path}")
     except Exception as error:
         print(f"[TTS] Could not load {LANGUAGE_NAMES[language]} voice at {path}: {error}")
@@ -907,7 +972,7 @@ def switch_language(language: str):
         ensure_vosk_model(language)
         voice_path = ensure_piper_voice(language)
         if voice_path:
-            tts_voices[language] = PiperVoice.load(voice_path)
+            tts_voices[language] = load_piper_voice(language, voice_path)
     except Exception as error:
         return f"Could not load {LANGUAGE_NAMES[language]} speech models: {error}"
     current_language = language

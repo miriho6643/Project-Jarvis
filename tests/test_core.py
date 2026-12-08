@@ -309,10 +309,35 @@ def test_pc_control_rejects_empty_application():
 
 def test_asset_installer_rejects_unknown_language_and_has_catalog_urls():
     assert "de" in install_assets.VOSK_MODEL_NAMES
+    assert install_assets.PIPER_MODEL_NAMES["de"] == "de_DE-jarvis-high.onnx"
+    assert install_assets.PIPER_VOICE_URLS["de"] == [
+        "https://huggingface.co/ufozone/piper-de_DE-jarvis-high/resolve/main/model.onnx"
+    ]
     with pytest.raises(KeyError):
         install_assets.ensure_vosk_model("not-a-language")
     with pytest.raises(KeyError):
         install_assets.ensure_piper_voice("not-a-language")
+
+
+def test_asset_installer_falls_back_to_thorsten_when_jarvis_download_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(install_assets, "VOICES_DIR", str(tmp_path))
+    attempted_urls = []
+
+    def fake_download(urls, path):
+        url = urls[0]
+        attempted_urls.append(url)
+        if "ufozone/piper-de_DE-jarvis-high" in url:
+            raise install_assets.requests.RequestException("preferred voice unavailable")
+        Path(path).write_bytes(b"voice asset")
+        return path
+
+    monkeypatch.setattr(install_assets, "download_first_available", fake_download)
+    result = install_assets.ensure_piper_voice("de")
+
+    assert Path(result).name == "de_DE-thorsten-medium.onnx"
+    assert Path(result).is_file()
+    assert Path(result + ".json").is_file()
+    assert len(attempted_urls) == 3
 
 
 def test_server_api_validation_and_authentication():

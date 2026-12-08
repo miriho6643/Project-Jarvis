@@ -57,7 +57,9 @@ Set `AI_PROVIDER=ollama` for local inference. To use OpenRouter instead, set `AI
 
 ## Speech assets
 
-Jarvis automatically checks/downloads assets for the active language. Switching to another language downloads its Vosk model and Piper voice on demand. Automatic language detection checks other Vosk models that are already installed locally.
+Jarvis automatically checks/downloads assets for the active language. For German speech synthesis, it prefers the high-quality [Jarvis voice model](https://huggingface.co/ufozone/piper-de_DE-jarvis-high) and downloads it with its config on first use. If it cannot download or load that voice, Jarvis falls back to the Piper Thorsten medium voice. Switching to another language downloads that language's Vosk model and Piper voice on demand. Automatic language detection checks other Vosk models that are already installed locally.
+
+The Jarvis German voice is licensed **CC BY-NC-SA 4.0**: it is for non-commercial use only, and redistribution must include its license. Review the [model card](https://huggingface.co/ufozone/piper-de_DE-jarvis-high) before use or redistribution. Downloaded model files stay in the ignored `voices/` directory and are not included in this repository.
 
 To preload all catalog assets, run:
 
