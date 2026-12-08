@@ -36,7 +36,7 @@ class EventBus:
                         asyncio.get_running_loop()
                         asyncio.create_task(result)
                     except RuntimeError:
-                        pass
+                        asyncio.run(result)
             except Exception:
                 continue
         return event

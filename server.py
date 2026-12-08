@@ -1,5 +1,7 @@
 import asyncio
 import base64
+import binascii
+from contextlib import asynccontextmanager
 import hmac
 import json
 import os
@@ -10,6 +12,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
+import uvicorn
 
 from core.agent import JarvisAgentAdapter
 from core.event_bus import EventBus
@@ -37,9 +40,18 @@ from stations.station_registry import StationRegistry
 from memory.sqlite_memory import SQLiteMemory
 from skills.skill_registry import Skill, SkillRegistry
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parent
+load_dotenv(PROJECT_ROOT / ".env")
 
-app = FastAPI(title="Project Jarvis Central Server", version="1.0")
+
+@asynccontextmanager
+async def lifespan(application):
+    migrated = memory_store.migrate_legacy_json(PROJECT_ROOT / "memory.json")
+    memory_store.audit("server_started", details={"protocol": 1, "migrated_messages": migrated})
+    yield
+
+
+app = FastAPI(title="Project Jarvis Central Server", version="1.0", lifespan=lifespan)
 
 station_registry = StationRegistry(
     heartbeat_timeout=int(os.getenv("STATION_HEARTBEAT_TIMEOUT", "30"))
@@ -50,7 +62,10 @@ permissions = PermissionManager()
 skills = SkillRegistry()
 planner = TaskPlanner()
 task_store = {}
-memory_store = SQLiteMemory(os.getenv("JARVIS_MEMORY_DB", "memory/jarvis.sqlite3"))
+memory_db = Path(os.getenv("JARVIS_MEMORY_DB", "memory/jarvis.sqlite3"))
+if not memory_db.is_absolute():
+    memory_db = PROJECT_ROOT / memory_db
+memory_store = SQLiteMemory(str(memory_db))
 agent = JarvisAgentAdapter()
 connections = {}
 audio_buffers = {}
@@ -115,11 +130,6 @@ for skill_id, description, permission_level, parameters in (
     from skills.skill_registry import Skill
     skills.register(Skill(skill_id, description, lazy_skill(skill_id), permission_level, parameters))
 
-@app.on_event("startup")
-def startup():
-    migrated = memory_store.migrate_legacy_json("memory.json")
-    memory_store.audit("server_started", details={"protocol": 1, "migrated_messages": migrated})
-
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "protocol": 1, "timestamp": time.time()}
@@ -165,8 +175,9 @@ def api_tasks(token: str = Query(default="")):
 
 
 @app.post("/api/tasks/plan")
-def api_plan_task(payload: dict, token: str = Query(default="")):
+def api_plan_task(payload: dict = None, token: str = Query(default="")):
     require_dashboard(token)
+    payload = payload or {}
     request = str(payload.get("request", "")).strip()
     if not request:
         raise HTTPException(status_code=400, detail="request is required")
@@ -182,7 +193,7 @@ def api_logs(limit: int = Query(default=100, ge=1, le=500), token: str = Query(d
     return {"entries": memory_store.audit_entries(limit)}
 
 @app.post("/api/skills/{skill_id}/execute")
-def execute_skill(skill_id: str, arguments: dict, token: str = Query(default="")):
+def execute_skill(skill_id: str, arguments: dict = None, token: str = Query(default="")):
     require_dashboard(token)
     skill = skills.get(skill_id)
     if skill is None:
@@ -248,9 +259,19 @@ async def station_socket(websocket: WebSocket, station_id: str):
 
     try:
         while True:
-            message = await websocket.receive_json()
+            try:
+                message = await websocket.receive_json()
+            except json.JSONDecodeError:
+                await send_json(websocket, "server.error", {"error": "Invalid JSON"})
+                continue
+            if not isinstance(message, dict):
+                await send_json(websocket, "server.error", {"error": "Message must be a JSON object"})
+                continue
             event_type = message.get("type")
             payload = message.get("payload") or {}
+            if not isinstance(payload, dict):
+                await send_json(websocket, "server.error", {"error": "Payload must be a JSON object"})
+                continue
 
             if event_type == REGISTER:
                 station = station_registry.register(
@@ -294,10 +315,15 @@ async def station_socket(websocket: WebSocket, station_id: str):
                 audio = payload.get("audio_base64", "")
                 if audio and station_id in audio_buffers:
                     try:
-                        audio_buffers[station_id]["pcm"].extend(base64.b64decode(audio))
-                    except Exception:
-                        pass
-                event_bus.publish(event_type, {"station_id": station_id, "bytes": len(audio)})
+                        decoded = base64.b64decode(str(audio), validate=True)
+                        audio_buffers[station_id]["pcm"].extend(decoded)
+                        byte_count = len(decoded)
+                    except (binascii.Error, ValueError):
+                        byte_count = 0
+                        await send_json(websocket, "server.error", {"error": "Invalid base64 audio"})
+                else:
+                    byte_count = 0
+                event_bus.publish(event_type, {"station_id": station_id, "bytes": byte_count})
 
             elif event_type == AUDIO_STOP:
                 buffered = audio_buffers.pop(station_id, None)
@@ -333,6 +359,16 @@ async def station_socket(websocket: WebSocket, station_id: str):
     except Exception as error:
         memory_store.audit("station_error", station_id, {"error": str(error)})
     finally:
-        connections.pop(station_id, None)
+        if connections.get(station_id) is websocket:
+            connections.pop(station_id, None)
         station_registry.disconnect(station_id)
         memory_store.audit("station_disconnected", station_id)
+
+
+if __name__ == "__main__":
+    host = os.getenv("JARVIS_SERVER_HOST", "127.0.0.1")
+    try:
+        port = int(os.getenv("JARVIS_SERVER_PORT", "8000"))
+    except ValueError:
+        port = 8000
+    uvicorn.run(app, host=host, port=port)

@@ -44,6 +44,10 @@ class SQLiteMemory:
             """)
 
     def add_message(self, role, content, station_id=None, session_id=None):
+        if role not in {"user", "assistant", "system"}:
+            raise ValueError("unsupported message role")
+        if not isinstance(content, str):
+            raise TypeError("message content must be a string")
         with self._lock, self._connect() as connection:
             connection.execute(
                 "INSERT INTO conversation_messages(station_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -51,6 +55,7 @@ class SQLiteMemory:
             )
 
     def recent_messages(self, limit=20, station_id=None):
+        limit = max(1, min(int(limit), 200))
         with self._lock, self._connect() as connection:
             if station_id:
                 rows = connection.execute(
@@ -85,7 +90,15 @@ class SQLiteMemory:
         return item
 
     def audit(self, action, station_id=None, details=None):
-        payload = details if isinstance(details, str) else json.dumps(details, ensure_ascii=False) if details is not None else None
+        if isinstance(details, str):
+            payload = details
+        elif details is not None:
+            try:
+                payload = json.dumps(details, ensure_ascii=False)
+            except (TypeError, ValueError):
+                payload = json.dumps({"error": "details could not be serialized"}, ensure_ascii=False)
+        else:
+            payload = None
         with self._lock, self._connect() as connection:
             connection.execute(
                 "INSERT INTO audit_log(station_id, action, details, created_at) VALUES (?, ?, ?, ?)",
@@ -96,28 +109,44 @@ class SQLiteMemory:
         path = Path(json_path)
         if not path.exists():
             return 0
+        migrated_marker = self.get_fact("legacy_memory_migrated")
+        if migrated_marker and migrated_marker["value"] is True:
+            return 0
         try:
-            import json
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            return 0
+        if not isinstance(data, dict):
             return 0
 
         count = 0
         for message in data.get("history", []):
-            role = message.get("role")
-            content = message.get("content")
-            if role in {"user", "assistant"} and isinstance(content, str):
-                self.add_message(role, content, session_id="legacy")
-                count += 1
+            if isinstance(message, dict):
+                role = message.get("role")
+                content = message.get("content")
+                if role in {"user", "assistant"} and isinstance(content, str):
+                    self.add_message(role, content, session_id="legacy")
+                    count += 1
         for key in ("language", "auto_language_switch", "activation_mode"):
             if key in data:
                 self.set_fact(key, data[key], source="memory.json")
+        self.set_fact("legacy_memory_migrated", True, source="memory.json")
         return count
 
     def audit_entries(self, limit=100):
+        limit = max(1, min(int(limit), 500))
         with self._lock, self._connect() as connection:
             rows = connection.execute(
                 "SELECT id, station_id, action, details, created_at FROM audit_log ORDER BY id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [dict(row) for row in rows]
+        entries = []
+        for row in rows:
+            item = dict(row)
+            if item["details"]:
+                try:
+                    item["details"] = json.loads(item["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+            entries.append(item)
+        return entries

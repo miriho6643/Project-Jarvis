@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.client.example
 
 # Conversation state and local user data
 memory.json

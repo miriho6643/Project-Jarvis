@@ -23,8 +23,14 @@ class SessionManager:
         return self.sessions.get(session_id)
 
     def get_for_station(self, station_id):
-        matches = [s for s in self.sessions.values() if s["station_id"] == station_id and s["status"] == "active"]
-        return matches[-1] if matches else None
+        matches = [
+            session
+            for session in self.sessions.values()
+            if session["station_id"] == station_id and session["status"] == "active"
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda session: session["started_at"])
 
     def touch(self, session_id):
         session = self.sessions.get(session_id)

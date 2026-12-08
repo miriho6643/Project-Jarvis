@@ -1,0 +1,243 @@
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.event_bus import EventBus
+from core.permissions import PermissionLevel, PermissionManager
+from core.planner import TaskPlanner
+from core.session_manager import SessionManager
+from integrations.pc_control import open_application
+from memory.sqlite_memory import SQLiteMemory
+from skills.builtins import register_builtin_skills
+from skills.plugin_loader import SkillPluginLoader
+from skills.skill_registry import Skill, SkillRegistry
+from stations.station_registry import StationRegistry
+import station_client
+import install_assets
+
+os.environ["JARVIS_DASHBOARD_TOKEN"] = "unit-dashboard"
+os.environ["JARVIS_STATION_TOKEN"] = "unit-station"
+os.environ["STATION_TOKENS"] = json.dumps({"livingroom": "unit-station"})
+from fastapi.testclient import TestClient
+import server
+
+
+def test_task_planner_returns_known_and_fallback_steps():
+    planner = TaskPlanner()
+    plan = planner.plan("Please search the web", "livingroom")
+    assert plan["task_id"]
+    assert plan["station_id"] == "livingroom"
+    assert plan["steps"][0]["skill"] == "web_search"
+
+    fallback = planner.plan("", "livingroom")
+    assert fallback["steps"][0]["skill"] == "conversation"
+
+
+def test_permission_manager_accepts_enum_and_string_but_rejects_invalid():
+    manager = PermissionManager()
+    assert manager.is_authorized("get_time", PermissionLevel.SAFE)
+    assert manager.is_authorized("get_time", "safe")
+    assert not manager.is_authorized("minecraft_command", "safe")
+    assert not manager.is_authorized("get_time", "unknown")
+    assert not manager.is_authorized("get_time", None)
+
+
+def test_session_manager_gets_latest_active_session():
+    manager = SessionManager()
+    first = manager.start("room-a", "de")
+    second = manager.start("room-a", "en")
+    assert manager.get(first["session_id"])["status"] == "active"
+    assert manager.get_for_station("room-a")["session_id"] == second["session_id"]
+    assert manager.active_count() == 2
+    assert manager.end(second["session_id"])["status"] == "ended"
+    assert manager.active_count() == 1
+
+
+def test_station_registry_handles_timeout_and_disconnect():
+    registry = StationRegistry(heartbeat_timeout="invalid")
+    station = registry.register("room-a", room="Office")
+    assert station["connected"] is True
+    registry.disconnect("room-a")
+    assert registry.snapshot()[0]["connected"] is False
+    registry.heartbeat("room-a")
+    assert registry.snapshot()[0]["connected"] is True
+
+
+def test_event_bus_runs_sync_and_async_handlers():
+    bus = EventBus()
+    seen = []
+
+    async def async_handler(event):
+        await asyncio.sleep(0)
+        seen.append(event["payload"]["value"])
+
+    bus.subscribe("test", lambda event: seen.append(event["payload"]["value"]))
+    bus.subscribe("test", async_handler)
+    bus.publish("test", {"value": 42})
+    assert seen.count(42) == 2
+
+
+def test_sqlite_memory_validates_and_migrates_once(tmp_path):
+    db = tmp_path / "memory.sqlite3"
+    memory = SQLiteMemory(db)
+    memory.add_message("user", "Hallo", "room-a", "session-a")
+    memory.add_message("assistant", "Hi", "room-a", "session-a")
+    assert [item["role"] for item in memory.recent_messages()] == ["user", "assistant"]
+
+    with pytest.raises(ValueError):
+        memory.add_message("invalid", "x")
+    with pytest.raises(TypeError):
+        memory.add_message("user", 123)
+
+    memory.audit("test", "room-a", {"ok": True})
+    entry = memory.audit_entries(1)[0]
+    assert entry["details"] == {"ok": True}
+
+    legacy = tmp_path / "memory.json"
+    legacy.write_text(json.dumps({"history": [
+        {"role": "user", "content": "legacy"},
+        {"role": "assistant", "content": "answer"},
+        {"role": "unknown", "content": "ignored"},
+    ], "language": "de"}), encoding="utf-8")
+    assert memory.migrate_legacy_json(legacy) == 2
+    assert memory.migrate_legacy_json(legacy) == 0
+    assert memory.get_fact("language")["value"] == "de"
+
+
+def test_skill_registry_and_plugin_loader():
+    registry = SkillRegistry()
+    skill = Skill("double", "Double a number", lambda value: value * 2, "safe", {"value": "integer"})
+    registry.register(skill)
+    assert registry.execute("double", {"value": 3}) == {"status": "success", "result": 6}
+    assert registry.execute("missing")["status"] == "error"
+    assert registry.execute("double", ["bad"])["status"] == "error"
+
+    source_registry = SkillRegistry()
+
+    class FakePlugin:
+        @staticmethod
+        def register(target):
+            target.register(Skill("fake", "Fake", lambda: "ok"))
+
+    import sys
+    sys.modules["fake_plugin_test"] = FakePlugin
+    assert SkillPluginLoader(source_registry, ["fake_plugin_test"]).load() == ["fake_plugin_test"]
+
+
+def test_builtin_registry_has_expected_skills():
+    registry = SkillRegistry()
+
+    class FakeJarvis:
+        def get_time(self):
+            return "now"
+
+        def web_search(self, query, max_results=5):
+            return query
+
+        def terminal_command(self, command, timeout=10):
+            return command
+
+        def minecraft_command(self, command):
+            return command
+
+        def switch_language(self, language):
+            return language
+
+        def set_activation_mode(self, mode):
+            return mode
+
+    assert register_builtin_skills(registry, FakeJarvis()).skills.keys()
+
+
+def test_station_helpers_and_invalid_audio_are_safe():
+    assert station_client.rms(np.array([0, 1000], dtype=np.int16)) > 0
+    client = station_client.StationClient("http://127.0.0.1:8000", "room", "token")
+    assert client.websocket_url() == "ws://127.0.0.1:8000/ws/stations/room?token=token"
+    client.play_pcm("not valid base64")
+    assert client.playback is None
+
+
+def test_station_client_uses_its_separate_environment(monkeypatch):
+    loaded = {}
+    settings = {}
+
+    def fake_load_dotenv(path, override):
+        loaded["path"] = Path(path)
+        loaded["override"] = override
+
+    class FakeStationClient:
+        def __init__(self, *args, **kwargs):
+            settings["args"] = args
+            settings["kwargs"] = kwargs
+
+        def run(self):
+            return None
+
+    monkeypatch.setattr(station_client, "load_dotenv", fake_load_dotenv)
+    monkeypatch.setattr(station_client, "StationClient", FakeStationClient)
+    monkeypatch.setattr(station_client.asyncio, "run", lambda coroutine: coroutine)
+    monkeypatch.setattr(sys, "argv", ["station_client.py"])
+    monkeypatch.setenv("JARVIS_CLIENT_SERVER_URL", "http://station-server:8000")
+    monkeypatch.setenv("JARVIS_CLIENT_STATION_ID", "kitchen")
+    monkeypatch.setenv("JARVIS_CLIENT_STATION_TOKEN", "client-token")
+    monkeypatch.setenv("JARVIS_CLIENT_ROOM", "Kitchen")
+    monkeypatch.setenv("JARVIS_CLIENT_MODE", "always_listening")
+    monkeypatch.setenv("JARVIS_CLIENT_MIC_DEVICE", "2")
+    monkeypatch.setenv("ACTIVATION_MODE", "wakeword")
+    monkeypatch.setenv("JARVIS_STATION_TOKEN", "server-token")
+
+    station_client.main()
+
+    assert loaded == {
+        "path": Path(station_client.__file__).with_name(".env.client"),
+        "override": False,
+    }
+    assert settings["args"] == (
+        "http://station-server:8000",
+        "kitchen",
+        "client-token",
+    )
+    assert settings["kwargs"] == {
+        "room": "Kitchen",
+        "device": 2,
+        "mode": "always_listening",
+    }
+
+
+def test_pc_control_rejects_empty_application():
+    result = open_application("   ")
+    assert result["status"] == "error"
+
+
+def test_asset_installer_rejects_unknown_language_and_has_catalog_urls():
+    assert "de" in install_assets.VOSK_MODEL_NAMES
+    with pytest.raises(KeyError):
+        install_assets.ensure_vosk_model("not-a-language")
+    with pytest.raises(KeyError):
+        install_assets.ensure_piper_voice("not-a-language")
+
+
+def test_server_api_validation_and_authentication():
+    with TestClient(server.app) as client:
+        assert client.get("/api/health").json()["status"] == "ok"
+        assert client.get("/api/status", params={"token": "wrong"}).status_code == 401
+        assert client.get("/api/status", params={"token": "unit-dashboard"}).status_code == 200
+
+        missing = client.post(
+            "/api/tasks/plan",
+            params={"token": "unit-dashboard"},
+            json={},
+        )
+        assert missing.status_code == 400
+
+        unknown = client.post(
+            "/api/skills/not-real/execute",
+            params={"token": "unit-dashboard"},
+            json={"value": 1},
+        )
+        assert unknown.status_code == 404

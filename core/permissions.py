@@ -24,5 +24,12 @@ class PermissionManager:
 
     def is_authorized(self, skill_id, granted_level):
         required = self.required_level(skill_id)
+        if isinstance(granted_level, str):
+            try:
+                granted_level = PermissionLevel(granted_level.lower())
+            except ValueError:
+                return False
+        if not isinstance(granted_level, PermissionLevel):
+            return False
         levels = list(PermissionLevel)
         return levels.index(granted_level) >= levels.index(required)

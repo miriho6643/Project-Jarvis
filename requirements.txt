@@ -12,3 +12,4 @@ requests
 fastapi
 uvicorn[standard]
 websockets
+pytest

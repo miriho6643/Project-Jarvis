@@ -4,7 +4,11 @@ import time
 class StationRegistry:
     def __init__(self, heartbeat_timeout=30):
         self.stations = {}
-        self.heartbeat_timeout = heartbeat_timeout
+        try:
+            heartbeat_timeout = float(heartbeat_timeout)
+        except (TypeError, ValueError):
+            heartbeat_timeout = 30
+        self.heartbeat_timeout = max(0.0, heartbeat_timeout)
 
     def register(self, station_id, room="Unknown", transport="websocket", metadata=None):
         station = self.stations.setdefault(station_id, {})

@@ -19,7 +19,14 @@ def open_application(application):
     if not application:
         return {"status": "error", "error": "application is required"}
     if sys.platform.startswith("win"):
-        result = subprocess.run(["cmd.exe", "/d", "/s", "/c", "start", "", application], check=False)
+        try:
+            os.startfile(application)
+            return {"status": "success"}
+        except (OSError, AttributeError) as error:
+            return {"status": "error", "error": str(error)}
     else:
-        result = subprocess.run([application], check=False)
+        try:
+            result = subprocess.run([application], check=False)
+        except OSError as error:
+            return {"status": "error", "error": str(error)}
     return {"status": "success" if result.returncode == 0 else "error", "returncode": result.returncode}

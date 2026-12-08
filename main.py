@@ -10,7 +10,7 @@ from mcrcon import MCRcon # pip install mcrcon
 from language_catalog import LANGUAGE_CATALOG
 
 # ========= 1. SETUP =========
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 LANGUAGE_NAMES = {code: details["name"] for code, details in LANGUAGE_CATALOG.items()}
 LANGUAGE_LOCALES = {code: details["locale"] for code, details in LANGUAGE_CATALOG.items()}

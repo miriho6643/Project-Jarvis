@@ -31,7 +31,10 @@ class SkillRegistry:
         if skill is None:
             return {"status": "error", "error": f"Unknown skill: {skill_id}"}
         try:
-            arguments = arguments or {}
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                raise TypeError("skill arguments must be a JSON object")
             result = skill.execute(**arguments)
             if inspect.isawaitable(result):
                 import asyncio

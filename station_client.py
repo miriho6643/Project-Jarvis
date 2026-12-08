@@ -1,13 +1,16 @@
 import argparse
 import asyncio
 import base64
+import binascii
 import json
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import sounddevice as sd
 import websockets
+from dotenv import load_dotenv
 
 
 def rms(int16_audio):
@@ -52,7 +55,12 @@ class StationClient:
             self.playback = None
 
     def play_pcm(self, base64_audio, sample_rate=16000):
-        pcm = base64.b64decode(base64_audio)
+        try:
+            pcm = base64.b64decode(str(base64_audio), validate=True)
+        except (binascii.Error, ValueError):
+            return
+        if not pcm:
+            return
         if not self.speaking:
             self.speaking = True
             self.playback = sd.RawOutputStream(
@@ -65,18 +73,28 @@ class StationClient:
         self.playback.write(pcm)
 
     async def receive_loop(self):
-        async for raw in self.websocket:
-            message = json.loads(raw)
-            event_type = message.get("type")
-            payload = message.get("payload") or {}
-            if event_type == "server.speech.chunk":
-                self.play_pcm(payload.get("audio_base64", ""), payload.get("sample_rate", 16000))
-            elif event_type == "server.speech.stop":
-                if self.playback is not None:
-                    await asyncio.sleep(0.1)
+        try:
+            async for raw in self.websocket:
+                try:
+                    message = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(message, dict):
+                    continue
+                event_type = message.get("type")
+                payload = message.get("payload")
+                if not isinstance(payload, dict):
+                    payload = {}
+                if event_type == "server.speech.chunk":
+                    self.play_pcm(payload.get("audio_base64", ""), payload.get("sample_rate", 16000))
+                elif event_type == "server.speech.stop":
+                    if self.playback is not None:
+                        await asyncio.sleep(0.1)
+                        self.stop_playback()
+                elif event_type == "server.interrupt":
                     self.stop_playback()
-            elif event_type == "server.interrupt":
-                self.stop_playback()
+        except websockets.exceptions.ConnectionClosed:
+            return
 
     async def capture_wakeword(self):
         import openwakeword
@@ -95,7 +113,7 @@ class StationClient:
                 prediction = model.predict(audio)
                 if prediction.get("hey_jarvis", 0) > 0.5:
                     model.reset()
-                    await self.send("station.wakeword", {"language": os.getenv("DEFAULT_LANGUAGE", "de")})
+                    await self.send("station.wakeword", {"language": os.getenv("JARVIS_CLIENT_LANGUAGE", "de")})
                     await self.capture_utterance(stream)
 
     async def capture_utterance(self, stream=None):
@@ -162,6 +180,7 @@ class StationClient:
 
     async def run(self):
         while True:
+            receiver = None
             try:
                 async with websockets.connect(
                     self.websocket_url(),
@@ -181,20 +200,25 @@ class StationClient:
                 print(f"Station connection lost: {error}; reconnecting in 3 seconds")
                 self.websocket = None
                 await asyncio.sleep(3)
+            finally:
+                if receiver is not None:
+                    receiver.cancel()
+                    await asyncio.gather(receiver, return_exceptions=True)
 
 
 def main():
+    load_dotenv(Path(__file__).with_name(".env.client"), override=False)
     parser = argparse.ArgumentParser(description="Jarvis Raspberry Pi station client")
-    parser.add_argument("--server", default=os.getenv("JARVIS_SERVER_URL", "ws://127.0.0.1:8000"))
-    parser.add_argument("--station-id", default=os.getenv("JARVIS_STATION_ID", "livingroom"))
-    parser.add_argument("--token", default=os.getenv("JARVIS_STATION_TOKEN", ""))
-    parser.add_argument("--room", default=os.getenv("JARVIS_STATION_ROOM", "Living Room"))
-    parser.add_argument("--mode", choices=["wakeword", "always_listening"], default=os.getenv("ACTIVATION_MODE", "wakeword"))
-    parser.add_argument("--device", default=os.getenv("MIC_DEVICE", ""))
+    parser.add_argument("--server", default=os.getenv("JARVIS_CLIENT_SERVER_URL", "ws://127.0.0.1:8000"))
+    parser.add_argument("--station-id", default=os.getenv("JARVIS_CLIENT_STATION_ID", "livingroom"))
+    parser.add_argument("--token", default=os.getenv("JARVIS_CLIENT_STATION_TOKEN", ""))
+    parser.add_argument("--room", default=os.getenv("JARVIS_CLIENT_ROOM", "Living Room"))
+    parser.add_argument("--mode", choices=["wakeword", "always_listening"], default=os.getenv("JARVIS_CLIENT_MODE", "wakeword"))
+    parser.add_argument("--device", default=os.getenv("JARVIS_CLIENT_MIC_DEVICE", ""))
     arguments = parser.parse_args()
 
     if not arguments.token:
-        raise SystemExit("JARVIS_STATION_TOKEN is required")
+        raise SystemExit("JARVIS_CLIENT_STATION_TOKEN is required")
 
     device = int(arguments.device) if arguments.device.isdigit() else arguments.device or None
     client = StationClient(

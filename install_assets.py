@@ -28,10 +28,12 @@ def download_file(url, path):
     print(f"[DOWNLOAD] {url} -> {path}")
     response = requests.get(url, timeout=60, stream=True)
     response.raise_for_status()
-    with open(path, "wb") as file:
+    temporary_path = path + ".part"
+    with open(temporary_path, "wb") as file:
         for chunk in response.iter_content(chunk_size=65536):
             if chunk:
                 file.write(chunk)
+    os.replace(temporary_path, path)
 
 
 def download_first_available(urls, path):
@@ -50,7 +52,9 @@ def download_first_available(urls, path):
 
 
 def ensure_vosk_model(language):
-    language = language.lower()
+    language = str(language).lower()
+    if language not in LANGUAGE_CATALOG:
+        raise KeyError(f"Unknown language code: {language}")
     model_name = VOSK_MODEL_NAMES[language]
     target_dir = os.path.join(MODELS_DIR, model_name)
     if os.path.isdir(target_dir) and os.path.isfile(os.path.join(target_dir, "am", "final.mdl")):
@@ -60,7 +64,13 @@ def ensure_vosk_model(language):
     archive_path = os.path.join(MODELS_DIR, f"{model_name}.zip")
     download_file(VOSK_MODEL_URLS[language], archive_path)
     with zipfile.ZipFile(archive_path, "r") as archive:
+        for member in archive.infolist():
+            destination = os.path.abspath(os.path.join(MODELS_DIR, member.filename))
+            if os.path.commonpath((os.path.abspath(MODELS_DIR), destination)) != os.path.abspath(MODELS_DIR):
+                raise ValueError(f"Unsafe path in Vosk archive: {member.filename}")
         archive.extractall(MODELS_DIR)
+    if os.path.isfile(archive_path):
+        os.remove(archive_path)
 
     if not os.path.isdir(target_dir):
         raise FileNotFoundError(f"Vosk model extraction failed for {language}: {target_dir}")
@@ -69,7 +79,9 @@ def ensure_vosk_model(language):
 
 
 def ensure_piper_voice(language):
-    language = language.lower()
+    language = str(language).lower()
+    if language not in LANGUAGE_CATALOG:
+        raise KeyError(f"Unknown language code: {language}")
     model_name = PIPER_MODEL_NAMES[language]
     target_path = os.path.join(VOICES_DIR, model_name)
     json_path = target_path + ".json"
