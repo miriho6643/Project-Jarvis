@@ -89,7 +89,7 @@ client = OpenAI(
         if OFFLINE else os.getenv("AI_API_KEY")
     ),
     default_headers=(
-        None if OFFLINE else {"HTTP-Referer": "http://localhost", "X-Title": "Jarvis Voice"}
+        None if OFFLINE else {"HTTP-Referer": "https://github.com/miriho6643/Project-Jarvis", "X-Title": "Jarvis Voice"}
     )
 )
 
